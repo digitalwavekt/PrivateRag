@@ -1,0 +1,160 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: dw-rag-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-dw_rag}
+      POSTGRES_USER: ${POSTGRES_USER:-dw_rag}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dw_rag} -d ${POSTGRES_DB:-dw_rag}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - dw-rag-net
+
+  redis:
+    image: redis:7-alpine
+    container_name: dw-rag-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    networks:
+      - dw-rag-net
+
+  qdrant:
+    image: qdrant/qdrant:v1.11.5
+    container_name: dw-rag-qdrant
+    restart: unless-stopped
+    volumes:
+      - qdrant_data:/qdrant/storage
+    ports:
+      - "6333:6333"
+    networks:
+      - dw-rag-net
+
+  minio:
+    image: minio/minio:RELEASE.2024-09-13T20-26-02Z
+    container_name: dw-rag-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-dwminioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY}
+    volumes:
+      - minio_data:/data
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    networks:
+      - dw-rag-net
+
+  backend:
+    build: ./backend
+    container_name: dw-rag-backend
+    restart: unless-stopped
+    env_file:
+      - .env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      qdrant:
+        condition: service_started
+      minio:
+        condition: service_started
+    ports:
+      - "8000:8000"
+    networks:
+      - dw-rag-net
+
+  worker:
+    build: ./backend
+    container_name: dw-rag-worker
+    restart: unless-stopped
+    env_file:
+      - .env
+    command: arq app.workers.worker.WorkerSettings
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      backend:
+        condition: service_started
+    networks:
+      - dw-rag-net
+
+  frontend:
+    build: ./frontend
+    container_name: dw-rag-frontend
+    restart: unless-stopped
+    environment:
+      NEXT_PUBLIC_API_BASE_URL: ${PUBLIC_API_BASE_URL:-http://localhost:8000}
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    networks:
+      - dw-rag-net
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: dw-rag-nginx
+    restart: unless-stopped
+    volumes:
+      - ./infra/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - certbot_www:/var/www/certbot
+      - certbot_conf:/etc/letsencrypt
+    ports:
+      - "80:80"
+      - "443:443"
+    depends_on:
+      - frontend
+      - backend
+    networks:
+      - dw-rag-net
+
+  vllm:
+    image: vllm/vllm-openai:latest
+    container_name: dw-rag-vllm
+    profiles: ["gpu"]
+    ipc: host
+    command:
+      [
+        "--model", "Qwen/Qwen2.5-Coder-32B-Instruct",
+        "--served-model-name", "dw-coder",
+        "--max-model-len", "32768",
+        "--host", "0.0.0.0",
+        "--port", "8000"
+      ]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    ports:
+      - "8010:8000"
+    networks:
+      - dw-rag-net
+
+volumes:
+  postgres_data:
+  redis_data:
+  qdrant_data:
+  minio_data:
+  certbot_www:
+  certbot_conf:
+
+networks:
+  dw-rag-net:
+    driver: bridge

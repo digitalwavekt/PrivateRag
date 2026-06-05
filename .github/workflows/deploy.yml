@@ -1,0 +1,33 @@
+name: Node.js Live RAG CI/CD
+
+on:
+  push:
+    branches: [ main ] # Jab main branch me push hoga tab chalega
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout Repository
+      uses: actions/checkout@v4
+
+    - name: Deploy to EC2 via SSH
+      uses: appleboy/ssh-action@v1.0.3
+      with:
+        host: ${{ secrets.EC2_HOST }}
+        username: ${{ secrets.EC2_USERNAME }}
+        key: ${{ secrets.EC2_SSH_KEY }}
+        port: 22
+        script: |
+          # Server ke folder me jao (Apna sahi path yahan daalna)
+          cd /home/ubuntu/PrivateRag/backend
+          
+          # Naya code pull karo
+          git pull origin main
+          
+          # Naye packages install karo
+          npm install --production
+          
+          # PM2 ko restart karo taaki changes live ho jayein
+          pm2 restart all || pm2 start index.js --name "rag-backend"
